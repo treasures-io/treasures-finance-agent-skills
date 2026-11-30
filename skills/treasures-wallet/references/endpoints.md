@@ -208,7 +208,7 @@ status}], next_offset }`. `internal` = Treasures-executed; `external` = on-chain
 ## Onboarding plane — `API/onboarding-sessions/...`
 See [`onboarding.md`](onboarding.md). Mint (`none`) · consent `GET /:requestId` (`none`) · complete
 `POST /:requestId/complete` (`owner`) · poll `POST /poll` (`device`). A mint body carrying a `wallet`
-key → 410 `sma_onboarding_retired` (SMA wallets are not minted here).
+key → 410 `sma_onboarding_retired` (Prime wallets are not minted here).
 
 ## Owner plane — `API/wallets/...` (auth `owner`; the agent's API key CANNOT call these)
 
@@ -223,7 +223,7 @@ key → 410 `sma_onboarding_retired` (SMA wallets are not minted here).
 | `POST API/wallets/:id/delegation/enable` | enable delegated trading (409 if not granted) | `{app_enabled,signers}` |
 | `POST API/wallets/:id/delegation/disable` | disable | `{app_enabled,signers}` |
 | `POST API/wallets/:id/withdrawals` | build UNSIGNED withdrawal tx (owner signs client-side); gated by withdraw pins if any are set (below) | unsigned tx |
-| `PUT API/wallets/:id/withdraw-pins` | main or SMA wallet: set/replace/clear (`{}`) destination pins + per-tx caps; every write that changes the pins (a `{}` clear included; an identical re-PUT changes nothing) must be signed via the existing policy-migration spec/apply flow before it takes effect | 200 `{pins, policies_migrated, next?}` (`next: "policy-migration"` while a signature is owed) |
+| `PUT API/wallets/:id/withdraw-pins` | main or Prime wallet: set/replace/clear (`{}`) destination pins + per-tx caps; every write that changes the pins (a `{}` clear included; an identical re-PUT changes nothing) must be signed via the existing policy-migration spec/apply flow before it takes effect | 200 `{pins, policies_migrated, next?}` (`next: "policy-migration"` while a signature is owed) |
 | `GET API/wallets/:id/withdraw-pins` | read the stored pins and whether the bases have signed them | 200 `{pins, policies_migrated}` |
 
 **Withdraw pins (W3a).** An owner may pin ≤ 4 EVM addresses and ≤ 4 Solana **owner** addresses (a wallet, or a PDA such as a Squads vault)

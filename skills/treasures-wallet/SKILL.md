@@ -293,8 +293,8 @@ reported `shares` value (or document a small tolerance).
   in via Privy + grant delegation in-browser); agent polls `POST API/onboarding-sessions/poll` (Bearer
   `device_secret`) until `{status:"approved", wallet, owner_email, api_key}` — **the key is delivered
   once**. See [`references/onboarding.md`](references/onboarding.md).
-- **SMA wallets are not an agent surface.** API keys do not work on SMA wallets (404 `wallet_not_found`),
-  and SMA wallets are no longer minted through onboarding sessions (410 `sma_onboarding_retired`).
+- **Prime wallets are not an agent surface.** API keys do not work on Prime wallets (404 `wallet_not_found`),
+  and Prime wallets are no longer minted through onboarding sessions (410 `sma_onboarding_retired`).
 - **API-key management is owner-only** (Privy access+identity session — the agent's key **cannot** mint
   keys). `POST/GET/DELETE API/wallets/:id/api-keys`; scopes `['trade','quote']`; caps
   `{max_trade_notional_usd, daily_notional_usd, asset_allowlist, max_slippage_bps}`. See
@@ -444,10 +444,10 @@ async function sell(asset: string, shares: string, slippageBps: number) {
 | 400 | `invalid_request_body` / `missing_idempotency_key` / `invalid_idempotency_key` | malformed — fix, don't retry |
 | 401 | `invalid_api_key` / `invalid_session` | missing/bad key (or onboarding secret) |
 | 403 | `{error:"key_cap_exceeded", cap, reason}` | cap breach — surface, don't retry. Also `policy_denied` = delegation off |
-| 403 | `not_wallet_owner` | non-owner reading/managing someone else's wallet (incl. an SMA) |
-| 404 | `wallet_not_found` / `job_not_found` / `session_not_found` | bad id, **or** an owner session on an SMA calling `POST /trades`/`GET /quotes`, **or** any API key on an SMA wallet (keys serve main wallets only) |
+| 403 | `not_wallet_owner` | non-owner reading/managing someone else's wallet (incl. a Prime account) |
+| 404 | `wallet_not_found` / `job_not_found` / `session_not_found` | bad id, **or** an owner session on a Prime account calling `POST /trades`/`GET /quotes`, **or** any API key on a Prime wallet (keys serve main wallets only) |
 | 410 | `already_claimed` | onboarding key already claimed (single-use) |
-| 410 | `sma_onboarding_retired` | an onboarding session asked for an SMA wallet — not available |
+| 410 | `sma_onboarding_retired` | an onboarding session asked for a Prime wallet — not available |
 | 422 | `asset_not_whitelisted` | ticker not in catalog / not routable on the pinned cell |
 | 422 | `quote_unavailable` / `quote_failed` | genuine no-route, thin-liquidity no-fill, **or a PINNED sell bigger than that one cell holds** (drop the pin and let it fan out) → bounded retry |
 | **503** | `routing_unavailable` / `grant_check_unavailable` | **transient → retry w/ backoff (fresh key)** |
