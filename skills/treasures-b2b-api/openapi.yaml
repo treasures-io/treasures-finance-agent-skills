@@ -4175,7 +4175,7 @@ components:
             fill; on EVM there is no separate tolerance signal, so it equals
             `price_impact_bps`.
         price_impact_bps:
-          type: integer
+          type: [integer, "null"]
           description: >-
             Adverse route price impact: what this size costs against available depth; 0 when
             favorable or unreported. Informational: it is NOT charged against `max_slippage_bps`
@@ -4183,6 +4183,10 @@ components:
             it alongside the price. A structurally broken market is still refused, by a separate
             non-tunable ceiling, as 422 `no_routes` with reason `price_off_reference`, never
             `slippage_exceeded`, since raising your cap cannot clear it.
+
+
+            `null` only on a cross-chain leg whose hop could not be valued in USD; its
+            `cross_chain_cost_bps.swap_slippage_bps` is `null` too. Unknown, not zero.
         slippage_vs_tradfi_bps:
           type: integer
           description: >-
@@ -5544,21 +5548,36 @@ components:
 
     BridgeCostBreakdownBps:
       type: object
+      description: |
+        `swap_slippage_bps` and `total_bps` are `null` when the cross-chain hop could not be valued
+        in USD at quote time. `null` means unknown, never zero: do not sum the remaining parts into
+        a total of your own, and show the cost as unavailable. `gas_fee_bps` and `bridge_fee_bps`
+        are always numbers. `estimated_amount_out_usdc` (or the leg's estimated output) is
+        unaffected and stays the figure to act on.
       required: [swap_slippage_bps, gas_fee_bps, bridge_fee_bps, total_bps]
       properties:
-        swap_slippage_bps: { type: integer }
+        swap_slippage_bps: { type: [integer, "null"] }
         gas_fee_bps: { type: integer }
         bridge_fee_bps: { type: integer }
-        total_bps: { type: integer }
+        total_bps: { type: [integer, "null"] }
 
     BridgeCostBreakdownUsdc:
       type: object
+      description: |
+        `swap_slippage_usdc` and `total_usdc` are `null` under the same condition, and with the
+        same meaning, as their `_bps` counterparts in `BridgeCostBreakdownBps`.
       required: [swap_slippage_usdc, gas_fee_usdc, bridge_fee_usdc, total_usdc]
       properties:
-        swap_slippage_usdc: { $ref: "#/components/schemas/DecimalString" }
+        swap_slippage_usdc:
+          oneOf:
+            - { $ref: "#/components/schemas/DecimalString" }
+            - { type: "null" }
         gas_fee_usdc: { $ref: "#/components/schemas/DecimalString" }
         bridge_fee_usdc: { $ref: "#/components/schemas/DecimalString" }
-        total_usdc: { $ref: "#/components/schemas/DecimalString" }
+        total_usdc:
+          oneOf:
+            - { $ref: "#/components/schemas/DecimalString" }
+            - { type: "null" }
 
     BridgeSignableEvmPayload:
       type: object

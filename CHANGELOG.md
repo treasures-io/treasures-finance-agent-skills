@@ -17,6 +17,29 @@ releases that can break an existing caller (a trade-only API key, an SMA wallet)
 
 ---
 
+## 2026-12-04: b2b `1.24.0`
+
+Five cost fields on cross-chain quotes and bridge quotes can now be `null`. No field is removed or
+renamed, and no request changes.
+
+### treasures-b2b-api `1.24.0`: a cross-chain cost can be `null` (unknown, not zero)
+
+- **⚠ Action: parse five cost fields as nullable.** When a cross-chain hop cannot be valued in USD
+  at quote time, these come back `null` together, where they were always numbers:
+  - `swap_slippage_bps` and `total_bps`, and `swap_slippage_usdc` and `total_usdc`, on
+    `cost_breakdown_*` of `POST /bridge/quote` and on `cross_chain_cost_*` of a cross-chain leg of
+    `/quote/buy`, `/quote/sell` and `/quote/preview`;
+  - `cost_breakdown_bps.price_impact_bps` on that cross-chain leg.
+- **`null` means unknown, never zero.** Show the cost as unavailable. Do not add the remaining parts
+  into a total of your own.
+- **Gas and bridge fees are always numbers.** `gas_fee_*` and `bridge_fee_*` are unchanged.
+- **The quote is still executable.** `estimated_amount_out_usdc` and a leg's estimated output are
+  unaffected and stay the figures to act on.
+- **This is rare.** Almost every quote carries all five as numbers, as before. A caller that reads
+  these fields into a non-nullable number is the one that needs the change.
+
+---
+
 ## 2026-11-25: b2b `1.23.1`
 
 One timing change on `GET /portfolio`, and one new filter on `GET /settlements`. No field is removed
