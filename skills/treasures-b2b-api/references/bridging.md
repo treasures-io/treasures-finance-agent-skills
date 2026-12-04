@@ -39,7 +39,9 @@ Load when moving USDC between chains. Treasures fronts an intent-based bridge: i
   "cost_breakdown_usdc": {                  // same components in USDC; every field carries _usdc
     "swap_slippage_usdc": "0.010000", "gas_fee_usdc": "0.001000",
     "bridge_fee_usdc": "0.450000", "total_usdc": "0.461000"
-  },
+  },                                       // swap_slippage_* and total_* are null (unknown, NOT zero) when the hop
+                                           // cannot be valued in USD; gas_fee_* and bridge_fee_* are always set.
+                                           // estimated_amount_out_usdc is unaffected: act on that.
   "signable_payload": /* one of: */
     { "type": "evm_eip1559_tx",              // EVM origin, self_broadcast
       "from": "0x...",                       // expected signer (matches eth_wallet)
