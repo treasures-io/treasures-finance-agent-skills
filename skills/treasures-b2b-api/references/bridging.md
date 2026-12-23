@@ -5,7 +5,7 @@ Load when moving USDC between chains. Treasures fronts an intent-based bridge: i
 - **`self_broadcast` (default):** you sign the bridge tx and **broadcast it yourself**. Unchanged from earlier skill versions.
 - **`submit` (opt-in):** you sign and hand the result to `POST /bridge/{id}/submit`; nothing you hold can be broadcast by anyone else. From an EVM chain you sign **one typed-data message and need no ETH** (the upstream executes the deposit and takes its gas from the amount); from Solana you sign the deposit tx and Treasures broadcasts it. See [Treasures-submitted bridges](#submit).
 
-> **Any two distinct chains:** `sol`, `eth`, `robinhood`, `base`, `arbitrum`, `bnb`. Each side settles in that chain's base currency: USDC everywhere except **USDG on `robinhood`** (so that bridge is also a USDC↔USDG swap) and 18-dp Binance-Peg USDC on `bnb`. `bnb` answers `400 unsupported_route` on a deployment without BNB Chain support. With `delivery: "submit"`, the origin must be `sol`, `eth`, `base` or `arbitrum` for now (others: `400 unsupported_route`).
+> **Any two distinct chains:** `sol`, `eth`, `robinhood`, `base`, `arbitrum`, `bnb`. Each side settles in that chain's base currency: USDC everywhere except **USDG on `robinhood`** (so that bridge is also a USDC↔USDG swap) and on `bnb` the stable the quote's `bnb_base_asset` names: `"usdc"` for 18-dp Binance-Peg USDC, `"usdt"` for 18-dp USDT. Omitted, it is 56's default, USDC today; the default moves to USDT at a change announced to partners at least 14 days ahead, after which send `"usdc"` to keep USDC. `bnb` answers `400 unsupported_route` on a deployment without BNB Chain support. With `delivery: "submit"`, the origin must be `sol`, `eth`, `base` or `arbitrum` for now (others: `400 unsupported_route`).
 
 ## `POST /bridge/quote`
 
@@ -20,7 +20,8 @@ Load when moving USDC between chains. Treasures fronts an intent-based bridge: i
   "sol_wallet": "...",                   // required only when either side is "sol"
   "ownership_proof": { "eth_signature": "0x...", "sol_signature": "<base64 ed25519>", "issued_at": 1730000000 },
                                          // sol_signature only when sol_wallet is sent
-  "delivery": "self_broadcast" | "submit" // optional, default "self_broadcast"
+  "delivery": "self_broadcast" | "submit", // optional, default "self_broadcast"
+  "bnb_base_asset": "usdc" | "usdt" | null // optional, bnb side only: the stable it moves; omitted = 56's default, USDC today. Send the same value as on the trade's /quote calls
 }
 
 // response 200
@@ -39,7 +40,9 @@ Load when moving USDC between chains. Treasures fronts an intent-based bridge: i
   "cost_breakdown_usdc": {                  // same components in USDC; every field carries _usdc
     "swap_slippage_usdc": "0.010000", "gas_fee_usdc": "0.001000",
     "bridge_fee_usdc": "0.450000", "total_usdc": "0.461000"
-  },
+  },                                       // swap_slippage_* and total_* are null (unknown, NOT zero) when the hop
+                                           // cannot be valued in USD; gas_fee_* and bridge_fee_* are always set.
+                                           // estimated_amount_out_usdc is unaffected: act on that.
   "signable_payload": /* one of: */
     { "type": "evm_eip1559_tx",              // EVM origin, self_broadcast
       "from": "0x...",                       // expected signer (matches eth_wallet)

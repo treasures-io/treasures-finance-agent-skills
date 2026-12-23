@@ -762,6 +762,21 @@ paths:
         A quote that carries your integrator fee (`integrator_fee_bps > 0` on any leg) can
         only be submitted with the same `X-API-Key` that quoted it; anything else is `403
         quote_integrator_mismatch` and nothing is broadcast. Zero-fee quotes are unaffected.
+
+        **A leg on the bnb self-broadcast lane** (a `bnb` leg you sign as whole transactions or as
+        one UserOperation, which Treasures sends for you) can be checked before any leg of the
+        submit is sent. Where it is, a refusal stops the whole submit and nothing is sent or
+        recorded:
+
+        - signed bytes or an op that do not match the quote: `400 incomplete_submit` (re-sign);
+        - a stored leg that no longer fits its route: `502 order_unexpected` (re-quote);
+        - signed bytes or an op another quote already holds: `409 leg_already_submitted`;
+        - a leg that could not be checked yet: `503 preflight_unavailable` (retry the same submit
+          after `Retry-After`).
+
+        These checks then do not arrive as a per-leg `broadcast_failed` with `invalid_signature`.
+        Balance, allowance, native gas, simulation and bundler refusals stay per leg, as on every
+        other leg Treasures broadcasts.
       requestBody:
         required: true
         content:
@@ -857,7 +872,11 @@ paths:
                         error_code: null
                     failed_legs: []
         "400":
-          description: Malformed body, incomplete submit, or `quote_index` not in snapshot.
+          description: >-
+            Malformed body, incomplete submit, or `quote_index` not in snapshot. Also
+            `incomplete_submit` for a leg on the bnb self-broadcast lane whose signed bytes or op do
+            not match the quote, where that leg is checked before any leg is sent (see the
+            description above).
           content:
             application/json:
               schema:
@@ -889,7 +908,10 @@ paths:
                 $ref: "#/components/schemas/SimpleError"
               example: { error: quote_not_found }
         "409":
-          description: A leg under `(quote_id, quote_index)` was already submitted.
+          description: >-
+            A leg under `(quote_id, quote_index)` was already submitted. On the bnb self-broadcast
+            lane, also signed bytes or an op another quote already holds, answered before any leg
+            is sent where that leg is checked first (see the description above).
           content:
             application/json:
               schema:
@@ -916,7 +938,50 @@ paths:
                 }
         "403": { $ref: "#/components/responses/AddressBlocked" }
         "429": { $ref: "#/components/responses/RateLimited" }
-        "503": { $ref: "#/components/responses/ScreeningUnavailable" }
+        "502":
+          description: |
+            A signed order leg that cannot be submitted as quoted, or a leg on the bnb
+            self-broadcast lane whose stored leg no longer fits its route: nothing was sent and no
+            row was written. Request a new quote and sign that; retrying the same submit cannot
+            succeed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, quote_index, message]
+                properties:
+                  error: { type: string, enum: [order_unexpected] }
+                  quote_index: { type: integer }
+                  message: { type: string }
+                additionalProperties: false
+              example:
+                {
+                  error: order_unexpected,
+                  quote_index: 0,
+                  message: "leg 0 order cannot be submitted; request a new quote",
+                }
+        "503":
+          description: |
+            `screening_unavailable`: sanctions screening could not complete (fail-closed).
+            `preflight_unavailable`: a contract wallet's signature could not be checked on chain
+            yet, or a leg on the bnb self-broadcast lane could not be checked yet. Both come before
+            anything is sent; back off for `Retry-After` and retry the same submit.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/SimpleError"
+                  - $ref: "#/components/schemas/SimpleErrorWithMessage"
+              examples:
+                screening_unavailable: { value: { error: screening_unavailable } }
+                preflight_unavailable:
+                  {
+                    value:
+                      {
+                        error: preflight_unavailable,
+                        message: "leg 0 signature could not be checked; retry shortly",
+                      },
+                  }
 
   /trade/submit/batch:
     post:
@@ -1217,7 +1282,7 @@ paths:
     get:
       operationId: getPortfolio
       tags: [Portfolio]
-      summary: Reconciled holdings + USDC / USDG balances for the given wallets
+      summary: Reconciled holdings + USDC / USDG / USDT balances for the given wallets
       description: At least one of `sol_wallet` / `eth_wallet` is required.
       parameters:
         - $ref: "#/components/parameters/SolWalletQuery"
@@ -1414,13 +1479,19 @@ paths:
             enum: [buy, sell]
         - name: token_out_address
           in: query
-          description: >-
+          description: |
             The contract address of the token **received**, matching the response's
             `token_out_address`. Because that field is side-dependent, so is this filter:
             a stock token address returns *buys* of that token, while a base-currency
-            address (USDC, or USDG on Robinhood Chain) returns *sells* whose proceeds were
+            address (USDC, USDG on Robinhood Chain, or USDT on BNB Smart Chain)
+            returns *sells* whose proceeds were
             received on that chain, including sells paid out there from a stock on another
-            chain. An address we do not carry returns an empty page rather than an error.
+            chain.
+
+            On BNB Smart Chain the filter follows the stable each sell was paid in: the
+            Binance-Peg USDC address returns the sells paid in Binance-Peg USDC, and the USDT
+            address returns the sells paid in USDT. An address we
+            do not carry returns an empty page rather than an error.
           schema:
             type: string
             example: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
@@ -1519,7 +1590,7 @@ paths:
         The sum of the `integrator_fee` entries on your settled trades that no payout has
         claimed yet: exactly the entries `GET /settlements?payout_status=unpaid` lists, with
         the same truncation. Fees earned on every chain are pooled into one USD figure
-        (USDC and USDG count 1:1).
+        (USDC, USDG and USDT count 1:1).
 
         `payout_address` / `payout_chain` are where payouts go. Only Treasures can set or
         change them; ask your contact. `previous_payout_address` and
@@ -2613,7 +2684,8 @@ components:
         - `robinhood` = Robinhood Chain (4663, base currency USDG)
         - `base` = Base (8453)
         - `arbitrum` = Arbitrum One (42161)
-        - `bnb` = BNB Smart Chain (56).
+        - `bnb` = BNB Smart Chain (56, base currency Binance-Peg USDC until it switches to USDT;
+          see `QuoteBuyLeg.base_asset`).
 
         `bnb` carries several protocols (`ondo`, `xstocks`, `bstocks`), as `sol` and `eth` do, so
         `chain` alone does NOT identify a cell there: pin `protocol` too. `bnb` is always ACCEPTED
@@ -2666,12 +2738,24 @@ components:
           `estimated_gas_usd: "0"`.
 
         Only meaningful with `priority: "speed"`; sending `"user_operation"` without it is
-        `400 invalid_request`.
+        `400 invalid_request`, with one exception: on an enabled bnb ondo cell, a buy or sell
+        pinned to chain `bnb` and protocol `ondo` (each a value or a one-member array; a sell with
+        no `payout_chain`, a buy with no `origin_chain` and not `quote_only`) may use
+        `"user_operation"` without `"speed"`. When that cell cannot give a usable quote, the leg
+        comes back as the gasless signed order (`evm_eip712_typed_data`) instead, so branch on the
+        payload `type`.
 
         Served on `base` and `robinhood` (a chain whose bundler is not configured answers
         `422 no_routes` pinned, or drops that chain with `speed_route_unavailable` / `disabled`
-        unpinned). Not served on `bnb`: a bStocks leg there is always a `SignableEvmTx`, so under
-        `"user_operation"` it is dropped the same way. A wallet delegated to code other than
+        unpinned).
+
+        On `bnb` it is served only for an enabled cell: a `bnb` + `bstocks` leg (buy or sell,
+        under `"speed"`) and the bnb ondo sell above. Such a `bnb` op always carries two calls, an
+        `approve` of exactly the amount the swap spends, then the `swap`. A `bnb` cell not enabled
+        for it gets no op: it is dropped the same way (`disabled`, with `chain: "bnb"`) and returns
+        no leg. A `bnb` + `bstocks` leg comes back as a `SignableEvmTx` only under `"transaction"`.
+
+        A wallet delegated to code other than
         Modular Account v2 is `400 wallet_not_delegated` when pinned, or a `wallet_not_delegated`
         drop reason.
 
@@ -2814,6 +2898,7 @@ components:
               no_market_maker_fill,
               insufficient_gas,
               cross_chain_route_unavailable,
+              temporarily_unavailable,
             ]
           description: |
             Present only when a strict majority of dropped cells share the same actionable reason;
@@ -2909,6 +2994,16 @@ components:
 
               `warnings[]` names each such leg with its own `reason`. Fund the named leg's own chain
               and re-quote; a refused route may also clear on a later re-quote.
+
+            - `temporarily_unavailable`: we could not get an answer from the venue, or would not
+              trust the one we got: it was down, timed out, limited our request rate or refused our
+              access, or its answer failed our own checks. Nothing about your order caused it, so
+              neither a smaller size nor a higher `max_slippage_bps` clears it. Re-quote the same
+              order after a short wait.
+
+              Read it against a bare `no_routes` (no `reason`) on the same listing: there the venue
+              did answer, and had no quote for this token at this size, so try a smaller size
+              rather than waiting.
         warnings:
           type: array
           description: |
@@ -3534,7 +3629,7 @@ components:
         The listing venue a stock trades on, and the source of `exchange_country` and `data_delay`.
         Deliberately not the full exchange universe: it enumerates the venues this catalog serves,
         and grows without a breaking change; treat an unlisted value as a new venue, not an error.
-      enum: [NASDAQ, NYSE, AMEX, CBOE, HKSE]
+      enum: [NASDAQ, NYSE, AMEX, CBOE, HKSE, LSE, XETRA, PAR, AMS, BRU, LIS, DUB, MIL, BME, HEL, VIE]
 
     StockDataDelay:
       type: string
@@ -3932,9 +4027,14 @@ components:
         - a `bnb` + `bstocks` leg at **every** priority (bStocks has no gasless route; you pay BNB
           gas and Treasures broadcasts).
 
+        On an enabled bnb ondo cell, a `bnb` + `ondo` leg, buy or sell, is a third exception: a
+        swap you pay BNB gas for (a `SignableEvmTx` pair), or one `SignableEvmCalls` op under
+        `execution: "user_operation"`. When that cell cannot give a usable quote, the leg keeps this
+        gasless shape.
+
         eth, arbitrum and the other bnb cells always carry this shape: eth is never quoted under
-        `priority: "speed"` at all, and arbitrum (Reality), bnb + `ondo` and bnb + `xstocks` have
-        no speed-route alternative to carry instead.
+        `priority: "speed"` at all, and arbitrum (Reality), bnb + `ondo` without an enabled cell and
+        bnb + `xstocks` have no speed-route alternative to carry instead.
 
         **On a gasless `bnb` leg the signing deadline is much shorter: about 17 seconds**, against
         about 60 s on eth (the venue's auction starts sooner). The leg's own `expires_at` is that
@@ -3945,6 +4045,13 @@ components:
       required: [type, typed_data]
       properties:
         type: { type: string, enum: [evm_eip712_typed_data] }
+        approval_spender:
+          type: string
+          description: |
+            Optional. When present, the contract the wallet's one-time ERC-20 allowance of the spent
+            token must be granted to for this order, which can differ from the typed data's own
+            addresses. Absent on every other leg, whose allowance goes to the chain's settlement
+            contract as above.
         typed_data:
           type: object
           description: EIP-712 typed-data object for the gasless EVM order; sign with `eth_signTypedData_v4`.
@@ -3965,9 +4072,10 @@ components:
       description: |
         A **complete unsigned EVM transaction**. Three producers share this shape.
 
-        - **(1)** The speed-route payload, returned on a `priority: "speed"` leg (robinhood / base)
-          and on every `bnb` + `bstocks` leg whatever the `priority` (`evm_legacy_tx`, BNB gas):
-          `role` is `"approve"` then `"swap"`.
+        - **(1)** The speed-route payload, returned on a `priority: "speed"` leg (robinhood / base),
+          on every `bnb` + `bstocks` leg whatever the `priority` (`evm_legacy_tx`, BNB gas), and on
+          a `bnb` + `ondo` leg of an enabled bnb ondo cell (see `Execution`): `role` is
+          `"approve"` then `"swap"`.
         - **(2)** A `priority:"speed"` **cross-chain** leg's EVM origin under
           `execution:"transaction"` (`origin_chain` present on the leg): `role` is `"approve"` then
           `"deposit"`: the swap happens off-chain via the destination fill, this transaction only
@@ -3983,7 +4091,9 @@ components:
         are server-completed, so sign `tx_hex` **as-is** with `signTransaction` and return
         `{ type: "evm_signed_tx", signed_tx_hex }`; do not re-estimate, re-nonce or re-serialize
         it, and do not broadcast it yourself. Treasures broadcasts the signed bytes; any edited
-        field fails the submit-time bind as `invalid_signature`.
+        field fails the submit-time bind as `invalid_signature`, or, on a leg on the bnb
+        self-broadcast lane checked before any leg is sent, as `400 incomplete_submit` for the
+        whole submit (see `POST /trade/submit`).
 
         `type` is `evm_eip1559_tx` when the chain reports EIP-1559 fees and `evm_legacy_tx` when it
         reports a flat `gas_price`; the two carry the same fields apart from that pair. The fee
@@ -3995,7 +4105,10 @@ components:
         **No pre-approval is needed:** when the wallet has not approved the spender yet (and on
         every cross-chain sell leg), the leg carries **two** payloads: `role: "approve"` (nonce n)
         followed by `role: "swap"` or `role: "deposit"` (nonce n+1). Sign and return **both**, in
-        that order. An approved wallet gets the single second payload.
+        that order. An approved wallet gets the single second payload, except on a `bnb` swap that
+        approves exactly the amount it spends instead of max-uint256: that leg carries the
+        `approve` every time, whatever allowance the wallet already has. Decode the approve's
+        amount rather than assume either.
 
         Treasures sends the approve, waits for its receipt, then sends the swap/deposit; the leg's
         `tx_hash` is that second payload's from the start, but it becomes visible on chain only
@@ -4018,7 +4131,9 @@ components:
               leg's `chain` and sends the USDC to `payout_chain`.
             - `approve` precedes a buy's `deposit` or a `swap` only on a wallet with no allowance to
               the relevant spender at quote time, and precedes a sell's `deposit` every time:
-              **exact-amount** ahead of a `deposit`, max-uint256 ahead of a `swap`.
+              **exact-amount** ahead of a `deposit`, max-uint256 ahead of a `swap`. The exception is
+              a `bnb` swap that approves exactly the amount it spends: its `approve` precedes the
+              `swap` every time.
 
             Branch on `role`, never on array position, and never sign only `signable_payloads[0]`
             when there are two.
@@ -4070,7 +4185,8 @@ components:
     SignableEvmCalls:
       type: object
       description: |
-        The `execution: "user_operation"` speed-route leg (base or robinhood): the calls to pack
+        The `execution: "user_operation"` speed-route leg (base or robinhood, and an enabled `bnb`
+        cell, see `Execution`): the calls to pack
         into ONE ERC-4337 v0.7 UserOperation from `sender` (your EIP-7702-delegated Modular
         Account v2 wallet). Build it yourself (e.g. `@account-kit`):
 
@@ -4084,12 +4200,14 @@ components:
 
         The server decodes `callData` and binds every call byte-for-byte to these, plus `sender` =
         the quoted wallet, no `factory` / `factoryData`, zero `value` on every call, and a
-        non-empty `paymaster`; any mismatch is `invalid_signature`. A wallet with no code on the
-        chain delegates in this operation: send its signed EIP-7702 authorization as `eip7702Auth`
-        beside the op (see `SignedEvmUserOperation`). Exactly one per leg.
+        non-empty `paymaster`; any mismatch is `invalid_signature` (on `bnb`, `400 incomplete_submit`
+        for the whole submit, before any leg is sent; see `SignedEvmUserOperation`). A wallet with no
+        code on the chain delegates in this operation: send its signed EIP-7702 authorization as
+        `eip7702Auth` beside the op (see `SignedEvmUserOperation`). Exactly one per leg.
 
         `approval_spender` is the router the `swap` call pulls through: what the `approve` call,
-        when present, grants (max-uint256).
+        when present, grants (max-uint256). On `bnb` the `approve` call is always present and grants
+        exactly the amount the `swap` spends.
 
         **Cross-chain variant** (`priority:"speed"` with `origin_chain` present on the leg): the
         SAME wire shape carries a `role:"deposit"` call in place of `role:"swap"`, `sender` is your
@@ -4106,11 +4224,12 @@ components:
         type: { type: string, enum: [evm_calls] }
         chain_id:
           type: integer
-          enum: [1, 4663, 8453]
+          enum: [1, 56, 4663, 8453]
           description: |-
             The chain to sign and submit the op on:
 
             - `8453` (base) or `4663` (robinhood) on a same-chain `priority:"speed"` leg
+            - `56` (bnb) on an enabled `bnb` cell (see `Execution`)
             - on a cross-chain leg, the chain the deposit is made on, which may also be `1`
               (Ethereum): an eth-origin buy, or an `eth` sell paying out elsewhere.
         sender: { $ref: "#/components/schemas/EvmAddress" }
@@ -4175,7 +4294,7 @@ components:
             fill; on EVM there is no separate tolerance signal, so it equals
             `price_impact_bps`.
         price_impact_bps:
-          type: integer
+          type: [integer, "null"]
           description: >-
             Adverse route price impact: what this size costs against available depth; 0 when
             favorable or unreported. Informational: it is NOT charged against `max_slippage_bps`
@@ -4183,6 +4302,10 @@ components:
             it alongside the price. A structurally broken market is still refused, by a separate
             non-tunable ceiling, as 422 `no_routes` with reason `price_off_reference`, never
             `slippage_exceeded`, since raising your cap cannot clear it.
+
+
+            `null` only on a cross-chain leg whose hop could not be valued in USD; its
+            `cross_chain_cost_bps.swap_slippage_bps` is `null` too. Unknown, not zero.
         slippage_vs_tradfi_bps:
           type: integer
           description: >-
@@ -4297,11 +4420,27 @@ components:
         estimated_output_tokens: { $ref: "#/components/schemas/DecimalString" }
         base_asset:
           type: string
-          enum: [usdc, usdg]
+          enum: [usdc, usdg, usdt]
           description: |
-            Base currency the caller spends; `usdc` on sol/eth/base/arbitrum/bnb legs, `usdg` on
-            robinhood legs. Disambiguates the `_usdc`-named fields (`price_usdc_per_share`,
-            `amount_usdc`) when the base is USDG, which shares USDC's 6-decimal scale.
+            Base currency the caller spends; `usdc` on sol/eth/base/arbitrum legs, `usdg` on
+            robinhood legs, and `usdc` or `usdt` on bnb legs (below). Disambiguates the
+            `_usdc`-named fields (`price_usdc_per_share`, `amount_usdc`) when the base is USDG or
+            USDT: those fields keep their names and carry the USDG or USDT value. USDG shares
+            USDC's 6-decimal scale; both bnb stables have 18 decimals, and every amount here is
+            human-decimal.
+
+            **On `bnb` the base currency is the one the request's `bnb_base_asset` names:**
+
+            - `usdc`: 18-decimal Binance-Peg USDC (`0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d`);
+            - `usdt`: 18-decimal BSC USDT (`0x55d398326f99059fF775485246999027B3197955`).
+
+            A request that names none gets bnb's default, `usdc` today. The default moves to
+            `usdt` at a change announced to partners at least 14 days ahead; from then send
+            `bnb_base_asset: "usdc"` to keep `usdc`.
+
+            Read `base_asset` on every bnb leg rather than assuming either; `amount_base` carries
+            the amount in that currency. A bnb leg's contract is named by `chain` and `base_asset`
+            together.
 
             **`usdc` is a wire enum, not a fungibility signal**: on `bnb` it is 18-decimal
             Binance-Peg USDC, not a Circle deploy, and converting it to Circle USDC costs roughly 31
@@ -4403,14 +4542,19 @@ components:
         price_usdc_per_share: { $ref: "#/components/schemas/DecimalString" }
         base_asset:
           type: string
-          enum: [usdc, usdg]
-          description: >-
-            Base currency the caller receives; `usdc` on sol/eth/base/arbitrum/bnb legs, `usdg` on
-            robinhood legs. Disambiguates the `_usdc`-named fields (`price_usdc_per_share`,
-            `estimated_output_usdc`) when the base is USDG, which shares USDC's 6-decimal scale. On
-            a cross-chain leg (`payout_chain` present) it names the payout chain's currency, always
-            `usdc`. A same-chain `bnb` sell pays out **18-decimal Binance-Peg USDC**, a different
-            token from Circle USDC; see `QuoteBuyLeg.base_asset`.
+          enum: [usdc, usdg, usdt]
+          description: |
+            Base currency the caller receives; `usdc` on sol/eth/base/arbitrum legs, `usdg` on
+            robinhood legs, and on bnb legs the stable the request resolves to, `usdc` or `usdt`
+            (see `BnbBaseAssetPin`).
+            Disambiguates the `_usdc`-named fields (`price_usdc_per_share`,
+            `estimated_output_usdc`) when the base is USDG or USDT: those fields keep their names
+            and carry the USDG or USDT value. USDG shares USDC's 6-decimal scale.
+
+            On a cross-chain leg (`payout_chain` present) it names the payout chain's currency, always `usdc`. A
+            same-chain `bnb` sell pays out **18-decimal Binance-Peg USDC** or **18-decimal USDT**,
+            whichever the request resolves to, either a different token from Circle USDC; see
+            `QuoteBuyLeg.base_asset`.
         amount_base:
           allOf: [{ $ref: "#/components/schemas/DecimalString" }]
           description: >-
@@ -4559,6 +4703,7 @@ components:
         execution: { $ref: "#/components/schemas/Execution" }
         max_slippage_bps: { $ref: "#/components/schemas/SlippageBps" }
         integrator_fee_bps: { $ref: "#/components/schemas/IntegratorFeeBps" }
+        bnb_base_asset: { $ref: "#/components/schemas/BnbBaseAssetPin" }
         sol_wallet:
           $ref: "#/components/schemas/SolAddress"
         eth_wallet:
@@ -4659,8 +4804,9 @@ components:
             Under `execution: "user_operation"` a `base` or `eth` position pays out cross-chain as
             ONE `evm_calls` payload (an `approve` of the stock, then a `deposit`) that your
             `eth_wallet` sends on the position's chain; a `sol` position keeps its
-            `solana_versioned_tx`; a `bnb/bstocks` position has no `user_operation` lane and is left
-            out with a `cross_chain_route_unavailable` warning (`disabled`). With a payout elsewhere,
+            `solana_versioned_tx`; a `bnb/bstocks` position has no cross-chain `user_operation`
+            lane and is left out with a `cross_chain_route_unavailable` warning (`disabled`). With a
+            payout elsewhere,
             `chain: ["eth"]` together with `priority: "speed"` is accepted: the `eth/ondo` position
             sells cross-chain.
 
@@ -4670,6 +4816,7 @@ components:
               land. A leg that fails on our side does not count toward that reason; re-quote.
         max_slippage_bps: { $ref: "#/components/schemas/SlippageBps" }
         integrator_fee_bps: { $ref: "#/components/schemas/IntegratorFeeBps" }
+        bnb_base_asset: { $ref: "#/components/schemas/BnbBaseAssetPin" }
         sol_wallet:
           $ref: "#/components/schemas/SolAddress"
         eth_wallet:
@@ -4756,6 +4903,7 @@ components:
             only on `/quote/buy` or `/quote/sell`.
         max_slippage_bps: { $ref: "#/components/schemas/SlippageBps" }
         integrator_fee_bps: { $ref: "#/components/schemas/IntegratorFeeBps" }
+        bnb_base_asset: { $ref: "#/components/schemas/BnbBaseAssetPin" }
       additionalProperties: false
 
     IntegratorFeeBps:
@@ -4767,9 +4915,29 @@ components:
         your key, up to your per-partner ceiling. Omit to use the default. Requires an `X-API-Key`
         (`tik_…`); a non-zero value without one is `400 integrator_fee_requires_api_key`. It is
         stacked into the same on-wire fee as Treasures' and already reflected in
-        `estimated_output_*`; on Solana the venue keeps half of that fee, so it charges the trader
-        twice this figure for you to net it. A quote that carries your fee can only be submitted
+        `estimated_output_*`; on Solana the venue may keep up to half of that fee, so the trader
+        can be charged up to twice this figure for you to net it. A quote that carries your fee can only be submitted
         with your key (`403 quote_integrator_mismatch`).
+
+    BnbBaseAssetPin:
+      type: [string, "null"]
+      enum: [usdc, usdt, null]
+      description: |
+        Names the stablecoin this request's `bnb` side runs on: `"usdc"` is 18-decimal
+        Binance-Peg USDC (`0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d`), `"usdt"` is 18-decimal
+        BSC USDT (`0x55d398326f99059fF775485246999027B3197955`). The request resolves to that
+        stable: bnb legs carry it as `base_asset`, a buy spends it, a sell pays it, and a bridge
+        into or out of bnb moves it.
+
+        Omit it, or send `null`, to resolve to bnb's default, which is USDC today. The default
+        moves to USDT at a change announced to partners at least 14 days ahead; from then send
+        `"usdc"` to keep USDC.
+
+        Some bnb routes trade only from USDT, so a request that resolves to USDC is not
+        offered them and its price can be worse than the same request in USDT. Send the same
+        value on every call that belongs to one trade (preview, quote, bridge quote, signals
+        orders): nothing stores it between calls. It changes nothing on any other chain.
+        Anything else is `400 invalid_request`.
 
     IntegratorFeeError:
       type: object
@@ -5157,7 +5325,9 @@ components:
         still holds the token and the native gas (and the allowance, on a single-payload leg), and
         that the transaction still simulates.
 
-        Any mismatch is a per-leg `invalid_signature`; a simulation revert is `swap_reverted` (or
+        Any mismatch is a per-leg `invalid_signature` (on a leg on the bnb self-broadcast lane
+        checked before any leg is sent, `400 incomplete_submit` for the whole submit instead; see
+        `POST /trade/submit`); a simulation revert is `swap_reverted` (or
         `approve_failed` for a bundled approve) and nothing is sent. A leg that issued two
         `SignableEvmTx` payloads needs **both** back, one `evm_signed_tx` each; the server matches
         them by nonce.
@@ -5167,7 +5337,7 @@ components:
         signed_tx_hex:
           type: string
           pattern: "^0x[0-9a-fA-F]+$"
-          maxLength: 16384
+          maxLength: 65536
           description: 0x-prefixed signed RLP transaction.
       additionalProperties: false
 
@@ -5185,12 +5355,21 @@ components:
         op hash. An authorization the chain then skips (a stale `nonce`) leaves the wallet without
         code, and the simulation refuses it as `swap_reverted`.
 
+        On a `bnb` leg the bind (this authorization included) and the hash dedupe run before any leg
+        of the submit is sent, so they refuse the whole submit and nothing is sent: a mismatch is
+        `400 incomplete_submit`, not a per-leg `invalid_signature`, and an op another quote already
+        holds is `409 leg_already_submitted`.
+
         The server binds it to the quote (see `SignableEvmCalls`), dedupes on its hash, re-checks
         balance (and allowance on a single-call leg), simulates it on the bundler
         (`eth_estimateUserOperationGas`; a refusal never reached the mempool: `nonce_conflict`,
         `sponsorship_rejected`, `swap_reverted`, `provider_error`), then submits it. The result is
         `broadcast` with `user_op_hash` set and `tx_hash` null; `/status` flips it once the bundle
-        mines. Exactly one per leg; ≤ 16 KB.
+        mines. Exactly one per leg; ≤ 80 KB.
+
+        The quote carries no gas figure: `callGasLimit` is the caller's, and the simulation runs
+        under it. An op whose limit is too low for the calls is refused as `swap_reverted`, the
+        same code as a price move, so leave headroom (about 1.5× the estimate).
       required:
         [
           type,
@@ -5373,6 +5552,10 @@ components:
                 land later is not established, so when the leg carries a `tx_hash`, check it before
                 trading the same size again; a wallet short of the token the leg spends also ends
                 here, since its balance is not checked before sending)
+            - one that only a `bnb` leg can carry, namely
+              - `too_many_open_orders` (the venue refused the order because this wallet already
+                holds its limit of open orders; nothing was traded; re-quote, which may route
+                elsewhere)
             - one that only a `user_operation` leg can carry, namely
               - `sponsorship_rejected` (your paymaster refused to sponsor the op: deposit, stake,
                 rate limit, policy signature or a paymaster revert; nothing was submitted;
@@ -5383,7 +5566,9 @@ components:
               - `insufficient_native_gas` (the signed `gas × fee` exceeds the wallet's native
                 balance: fund it, then re-quote)
               - `swap_reverted` (the swap reverted in simulation or on chain; nothing was spent on a
-                simulation revert; re-quote; a same-chain `sol` leg carries it too, when the
+                simulation revert; re-quote; on a UserOperation leg it can also mean the op's
+                `callGasLimit` was too low for the calls, so if a fresh quote reverts again, raise
+                it and re-sign; a same-chain `sol` leg carries it too, when the
                 transaction was reported as failed by the execution venue with an on-chain program
                 error; its signature is on `tx_hash`)
               - `tx_dropped` (accepted by the node, then evicted without mining: re-quote and
@@ -5498,7 +5683,8 @@ components:
       description: |
         Any pair of distinct chains. `bnb` answers `400 unsupported_route` on a deployment
         without a BNB Chain endpoint. `robinhood` settles in USDG, so a bridge to or from it
-        is a USDC↔USDG swap as well as a bridge.
+        is a USDC↔USDG swap as well as a bridge. `bnb` settles in the stablecoin the request's
+        `bnb_base_asset` resolves to (see `BnbBaseAssetPin`).
       enum: [sol, eth, robinhood, base, arbitrum, bnb]
 
     BridgeQuoteRequest:
@@ -5532,6 +5718,7 @@ components:
             - description: |
                 `eth_signature` is always required; `sol_signature` is required whenever
                 `sol_wallet` is sent.
+        bnb_base_asset: { $ref: "#/components/schemas/BnbBaseAssetPin" }
         delivery:
           type: string
           enum: [self_broadcast, submit]
@@ -5544,21 +5731,36 @@ components:
 
     BridgeCostBreakdownBps:
       type: object
+      description: |
+        `swap_slippage_bps` and `total_bps` are `null` when the cross-chain hop could not be valued
+        in USD at quote time. `null` means unknown, never zero: do not sum the remaining parts into
+        a total of your own, and show the cost as unavailable. `gas_fee_bps` and `bridge_fee_bps`
+        are always numbers. `estimated_amount_out_usdc` (or the leg's estimated output) is
+        unaffected and stays the figure to act on.
       required: [swap_slippage_bps, gas_fee_bps, bridge_fee_bps, total_bps]
       properties:
-        swap_slippage_bps: { type: integer }
+        swap_slippage_bps: { type: [integer, "null"] }
         gas_fee_bps: { type: integer }
         bridge_fee_bps: { type: integer }
-        total_bps: { type: integer }
+        total_bps: { type: [integer, "null"] }
 
     BridgeCostBreakdownUsdc:
       type: object
+      description: |
+        `swap_slippage_usdc` and `total_usdc` are `null` under the same condition, and with the
+        same meaning, as their `_bps` counterparts in `BridgeCostBreakdownBps`.
       required: [swap_slippage_usdc, gas_fee_usdc, bridge_fee_usdc, total_usdc]
       properties:
-        swap_slippage_usdc: { $ref: "#/components/schemas/DecimalString" }
+        swap_slippage_usdc:
+          oneOf:
+            - { $ref: "#/components/schemas/DecimalString" }
+            - { type: "null" }
         gas_fee_usdc: { $ref: "#/components/schemas/DecimalString" }
         bridge_fee_usdc: { $ref: "#/components/schemas/DecimalString" }
-        total_usdc: { $ref: "#/components/schemas/DecimalString" }
+        total_usdc:
+          oneOf:
+            - { $ref: "#/components/schemas/DecimalString" }
+            - { type: "null" }
 
     BridgeSignableEvmPayload:
       type: object
@@ -5800,7 +6002,7 @@ components:
 
     PortfolioResponse:
       type: object
-      required: [positions, usdc, usdg, partial, as_of, is_cached]
+      required: [positions, usdc, usdg, usdt, partial, as_of, is_cached]
       properties:
         positions:
           type: array
@@ -5825,9 +6027,10 @@ components:
 
             BNB Smart Chain (56) positions are read the same way, off the same EOA. On `bnb` a
             position's `protocol` is one of `ondo`, `xstocks` or `bstocks`: like `sol` and `eth`, 56
-            carries more than one, so do not infer `protocol` from `chain`. Positions and `usdc.bnb`
-            are reported **even while the bnb venue is closed**: a portfolio reports what a wallet
-            holds.
+            carries more than one, so do not infer `protocol` from `chain`. Positions, `usdc.bnb`
+            and `usdt.bnb` are reported **even while the bnb venue is closed**: a portfolio reports
+            what a wallet holds. A bnb cash balance that could not be read shows `"0"`, never a
+            missing key.
           items: { $ref: "#/components/schemas/PortfolioPosition" }
         usdc:
           type: object
@@ -5852,6 +6055,8 @@ components:
               cell is listed, or the 56 read fails, and is reported even while the bnb venue is
               closed.
 
+            `usdc.bnb` reports Binance-Peg USDC; the USDT balance is in `usdt.bnb`, never here.
+
             The five keys are five different tokens: never pool them.
           required: [sol, eth, base, arbitrum, bnb]
           properties:
@@ -5872,6 +6077,22 @@ components:
           required: [robinhood]
           properties:
             robinhood: { $ref: "#/components/schemas/DecimalString" }
+        usdt:
+          type: object
+          description: |
+            USDT cash on BNB Smart Chain (56): BSC USDT (`0x55d398326f99059fF775485246999027B3197955`,
+            18 decimals), the bnb base currency of a request that resolves to USDT. Always
+            present. `usdc.bnb` reports Binance-Peg USDC: the two are different tokens, so never
+            add one to the other.
+
+            Read from the caller's own 56 EOA (keyed on
+            `eth_wallet`) through its own 30 s snapshot that a settled trade invalidates, so a
+            post-trade read reflects the new cash rather than waiting out the TTL. A failed read
+            is never cached. `"0"` when no `eth_wallet` is supplied, no bnb cell is listed, or
+            the 56 read fails.
+          required: [bnb]
+          properties:
+            bnb: { $ref: "#/components/schemas/DecimalString" }
         partial:
           type: boolean
           description: |
@@ -5880,7 +6101,7 @@ components:
             unreadable sol/eth cell, and an unreadable cell on any EOA-read venue chain (Robinhood
             Chain 4663, Base 8453, Arbitrum One 42161, BNB Smart Chain 56).
 
-            Cash is not covered; `usdc`/`usdg` fault-isolate to `"0"` independently, since a failed
+            Cash is not covered; `usdc`/`usdg`/`usdt` fault-isolate to `"0"` independently, since a failed
             read there is indistinguishable from a real zero.
 
             Retry for a complete answer; the response is otherwise a normal 200. May be `true`
@@ -6008,7 +6229,10 @@ components:
             returned, since omitting a settled fill would understate your volume.
         symbol:
           type: string
-          description: Wrapped-token symbol, e.g. `AAPLon` / `AAPLx`, or `USDC` / `USDG`.
+          description: >-
+            Wrapped-token symbol, e.g. `AAPLon` / `AAPLx`, or `USDC` / `USDG` / `USDT` (`USDT`
+            only on a bnb trade that ran on USDT). A bnb sell or refund on USDT that settles
+            cross-chain may still land in Binance-Peg USDC, shown as `USDC` with that address.
         name: { type: string }
         price_usd:
           type: string
@@ -6081,8 +6305,9 @@ components:
             - on a buy it is the full amount spent
             - on an Ethereum/Robinhood sell the venue skims its fee from this leg, so the figure is
               already net and IS the wallet credit
-            - on a Solana sell the referral fee is collected in a separate transfer, so the figure
-              sits above the credit by the disclosed bps
+            - on a Solana sell our fee is taken inside the swap, so the figure IS the wallet
+              credit; an older Solana sell, settled with the fee collected in a
+              separate transfer, sits above the credit by the disclosed bps
             - on a sell paid out on another chain it is the payout transfer itself, so already net
               and IS the wallet credit.
 
@@ -6459,6 +6684,11 @@ components:
           description: >-
             The `book_hash` you planned against. When sent and the served book differs, the call
             is refused with `409 book_changed` before the wallet is read or anything is quoted.
+        bnb_base_asset:
+          $ref: "#/components/schemas/BnbBaseAssetPin"
+          description: >-
+            With `chain: "bnb"`, the stable the plan reads cash and approvals in. Send the same
+            value on the `/quote` calls that follow.
         protocol:
           oneOf:
             - { $ref: "#/components/schemas/Protocol" }
@@ -6517,8 +6747,9 @@ components:
         token:
           type: string
           description: >-
-            The token's address on BNB Smart Chain: the Binance-Peg USDC contract on the USDC row,
-            else the held cell's token as the catalog lists it.
+            The token's address on BNB Smart Chain: the Binance-Peg USDC contract on the USDC row
+            (the USDT contract on a request that resolves to USDT, which needs its own approval), else the
+            held cell's token as the catalog lists it.
         spender:
           type: string
           description: The router contract a gasless order on BNB Smart Chain pulls the token through.
@@ -6605,7 +6836,8 @@ components:
           type: string
           description: >-
             The wallet's Solana USDC, as a decimal string. With `chain: "bnb"`, `eth_wallet`'s
-            Binance-Peg USDC on BNB Smart Chain, floored to 6 decimal places.
+            Binance-Peg USDC on BNB Smart Chain (its USDT on a request that resolves to USDT), floored to 6
+            decimal places.
         orders:
           type: array
           maxItems: 25
@@ -6716,6 +6948,11 @@ components:
           description: >-
             The `book_hash` you planned against. When sent and the served book differs, the call
             is refused with `409 book_changed` before the wallet is read or anything is quoted.
+        bnb_base_asset:
+          $ref: "#/components/schemas/BnbBaseAssetPin"
+          description: >-
+            With `chain: "bnb"`, the stable the plan reads cash and approvals in. Send the same
+            value on the `/quote` calls that follow.
         amount_usdc:
           $ref: "#/components/schemas/UsdcHumanAmount"
           description: >-
@@ -6785,7 +7022,8 @@ components:
           description: >-
             `amount_usdc`, or `"0"` when omitted: the only USDC this plan's buys spend. Differs
             from `usdc_available`, the wallet's whole USDC on the venue (Solana, or with
-            `chain: "bnb"` the Binance-Peg USDC on BNB Smart Chain).
+            `chain: "bnb"` the Binance-Peg USDC on BNB Smart Chain, or USDT on a request that
+            resolves to USDT).
         buys_required_usdc:
           type: string
           description: >-
@@ -6842,7 +7080,8 @@ components:
           type: string
           description: >-
             The wallet's Solana USDC, as a decimal string. With `chain: "bnb"`, `eth_wallet`'s
-            Binance-Peg USDC on BNB Smart Chain, floored to 6 decimal places.
+            Binance-Peg USDC on BNB Smart Chain (its USDT on a request that resolves to USDT), floored to 6
+            decimal places.
         funding: { $ref: "#/components/schemas/SignalOrderFunding" }
         orders:
           type: array
@@ -6925,7 +7164,7 @@ components:
             entry's `amount_usd`, not read back from the venue's own fee event. Treat it
             as a close estimate rather than a reconciled figure: the recorded settlement
             notional is already net of the fee on an Ethereum sell, on a sell paid out on
-            another chain and on a Solana buy, and on other buys the fee
+            another chain, on a Solana sell and on an older Solana buy, and on other buys the fee
             is taken in the token received rather than in the settlement currency. Same
             caveat applies to reconstructing a gross notional from it. Both entries carry
             this caveat identically.
@@ -7019,7 +7258,8 @@ components:
           description: >-
             USD value of the trade, as a decimal string at the settlement currency's scale,
             like every money field in this API. On Robinhood Chain the settlement currency
-            is USDG rather than USDC.
+            is USDG rather than USDC. On BNB Smart Chain it is the stable the trade ran on,
+            Binance-Peg USDC or USDT; every stable counts 1:1 as USD.
         shares:
           type: string
           description: >-

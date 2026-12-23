@@ -135,8 +135,8 @@ Everything the catalog knows about one ticker, in one call — the route behind 
   "available_chains": ["sol", "eth", "robinhood", "base"],
   "exchange": "NASDAQ",               // absent (never null) when unresolved; with it, exchange_country + data_delay
   "exchange_country": "US",
-  "data_delay": "realtime",           // or "delayed_15m" — absent does NOT mean realtime
-  // "display_ticker": "0700.HK",     // absent for a US row; render `display_ticker ?? ticker`
+  "data_delay": "realtime",           // or "delayed_15m", per venue — absent does NOT mean realtime
+  // "display_ticker": "SAP.DE",      // absent for a US row; render `display_ticker ?? ticker`
   "listings": [
     { "protocol": "ondo", "chain": "sol", "address": "…", "share_multiplier": "0.4818", "token_ticker": "AAPLon" },
     { "protocol": "xstocks", "chain": "eth", "address": "0x…", "share_multiplier": "1", "token_ticker": "AAPLx",
@@ -164,6 +164,7 @@ Everything the catalog knows about one ticker, in one call — the route behind 
 - **No `onchain` block here.** This route is the profile + reference-price view. For per-protocol on-chain prices and premiums, call `GET /stocks/prices` (section above) — the two are meant to be used together.
 - **`logo_url` is ours to serve**, an absolute `https` URL you can hot-link or cache. `null` means no logo has been mirrored for this ticker yet.
 - **`extended_hours` is a sibling of `tradfi`, never a replacement.** `tradfi` stays anchored to the regular session; the extended print is null during `regular`, and it holds its last value overnight and at weekends — label staleness from its `as_of` rather than assuming it is live. `market_session` is global (US-equity, holiday/half-day aware), not per-ticker: overnight it reads `closed` while `extended_hours.session` still says `post`.
+- **`exchange` is the listing venue**: `NASDAQ`, `NYSE`, `AMEX`, `CBOE`, `HKSE`, and the European venues `LSE`, `XETRA`, `PAR`, `AMS`, `BRU`, `LIS`, `DUB`, `MIL`, `BME`, `HEL`, `VIE` (the openapi `StockExchange` enum). The list grows without notice, so treat an unknown value as a new venue, not an error. `data_delay` is per venue: `realtime` for the US venues, `LSE` and `HEL`, `delayed_15m` for the others. A European row quoted in euros has a `tradfi` block in USD, converted from the euro price, with `currency: "EUR"` and the euro figure in `price_native`. A London (`LSE`) row quoted in pence works the same way with `currency: "GBP"`: `price_native` is in pounds, never pence, and its `analyst.target_price_usd` is always `null`.
 - **`analyst_grades` is latest-per-firm**, most recent first, capped at 15 firms — not a full history. `earnings` names the nearest report inside a 30-day horizon and is `null` when none falls in it.
 
 ## `GET /portfolio?sol_wallet=...&eth_wallet=...&source=all|internal`
@@ -185,6 +186,7 @@ Live reconciled USDC + tokenized-stock holdings for a wallet pair. Cached 30s pe
   }],
   "usdc": { "sol": "53.21", "eth": "0.00", "base": "12.50", "arbitrum": "0.00", "bnb": "4.00" },  // five DIFFERENT tokens, see below
   "usdg": { "robinhood": "100.00" },
+  "usdt": { "bnb": "25.00" },        // always present: BSC USDT on bnb (see below)
   "partial": false,                        // true → a balance read failed; `positions` is short (see below)
   "as_of": 1730000050, "is_cached": true
 }
@@ -210,8 +212,9 @@ Each venue's **idle cash** is read from the same EOA and reported alongside:
 | Base (8453) | `usdc.base` | **Base-native USDC** (`0x8335…2913`) |
 | Arbitrum (42161) | `usdc.arbitrum` | **Arbitrum-native USDC** — read the same way, from the caller's own 42161 EOA |
 | BNB Smart Chain (56) | `usdc.bnb` | **Binance-Peg USDC** (`0x8AC7…d580d`): 18 decimals, and not a Circle deploy |
+| BNB Smart Chain (56) | `usdt.bnb` | **BSC USDT** (`0x55d3…7955`): 18 decimals. Always present; `usdc.bnb` reports the Binance-Peg USDC the wallet holds |
 
-> ⚠️ **`usdc.base`, `usdc.arbitrum` and `usdc.bnb` are different contracts from mainnet USDC.** `usdc` carries `sol`, `eth`, `base`, `arbitrum` **and `bnb`**; treat the five as separate balances on separate chains, never as one pooled figure. `usdc.bnb` is 18-decimal Binance-Peg USDC (BNB Smart Chain has no Circle-issued USDC at all), so converting it is a swap that costs real basis points, not a transfer. The values here are human-decimal strings, so the 18-dp scale never leaks into this field.
+> ⚠️ **`usdc.base`, `usdc.arbitrum` and `usdc.bnb` are different contracts from mainnet USDC.** `usdc` carries `sol`, `eth`, `base`, `arbitrum` **and `bnb`**; treat the five as separate balances on separate chains, never as one pooled figure. `usdc.bnb` is 18-decimal Binance-Peg USDC (BNB Smart Chain has no Circle-issued USDC at all), so converting it is a swap that costs real basis points, not a transfer. The values here are human-decimal strings, so the 18-dp scale never leaks into this field. `usdt.bnb`, when present, is one more separate balance: never pool it either.
 
 A wallet holding only cash (no stock tokens yet) still shows it — **cash reads live regardless of whether the wallet is otherwise known to Treasures**. Cash serves from a 30s snapshot that a settled trade invalidates, so a post-trade read reflects the new balance rather than waiting out the TTL; a failed read is never cached. `"0"` when there is no `eth_wallet`, the venue lists no cells, or the chain read fails — a failed cash read is **not** flagged `partial`, because `"0"` is indistinguishable from a real zero.
 
@@ -220,7 +223,7 @@ A wallet holding only cash (no stock tokens yet) still shows it — **cash reads
 Two caveats specific to the position cells:
 
 - **Cost basis is on-chain-observed.** `tokens`/`shares` are exact (live `balanceOf`), and the `source=internal` P&L columns (`avg_entry_price_per_share`, `unrealized_pnl`, and `realized_pnl` on `/trades`) are realized from the **mined fill** — the same fidelity as `eth`, not a quote-time estimate. Both venues' trades are recorded, so their basis replays like the sol/eth cells.
-- **Discoverable via `/stocks/tickers`.** Each venue's listing block (`address`, `share_multiplier`, `token_ticker`: bare on Robinhood and Coinbase, `<TICKER>B` on bStocks) and its entry in `available_chains` are surfaced by [`/stocks/tickers`](#get-stockstickers); `/stocks/prices` carries `onchain.robinhood` and `onchain.coinbase` price cells, plus `onchain.bstocks` where that venue is enabled for you — so these stocks are discovered and valued the same way as sol/eth. (Funding the venue is still your own: USDG onto 4663, USDC onto 8453, peg-USDC onto 56 — see [`trading.md`](trading.md#robinhood), [`trading.md`](trading.md#base) and [`trading.md`](trading.md#bnb).) Note: listing does **not** imply tradeable — on Robinhood many listed names have little or no settlement liquidity (read `tradability`), on Base only minted-and-priceable tickers do, and on 56 many bStocks cells have no price at the execution venue at all (others → `no_routes`).
+- **Discoverable via `/stocks/tickers`.** Each venue's listing block (`address`, `share_multiplier`, `token_ticker`: bare on Robinhood and Coinbase, `<TICKER>B` on bStocks) and its entry in `available_chains` are surfaced by [`/stocks/tickers`](#get-stockstickers); `/stocks/prices` carries `onchain.robinhood` and `onchain.coinbase` price cells, plus `onchain.bstocks` where that venue is enabled for you — so these stocks are discovered and valued the same way as sol/eth. (Funding the venue is still your own: USDG onto 4663, USDC onto 8453, peg-USDC onto 56, or USDT for requests that send `bnb_base_asset: "usdt"` — see [`trading.md`](trading.md#robinhood), [`trading.md`](trading.md#base) and [`trading.md`](trading.md#bnb).) Note: listing does **not** imply tradeable — on Robinhood many listed names have little or no settlement liquidity (read `tradability`), on Base only minted-and-priceable tickers do, and on 56 many bStocks cells have no price at the execution venue at all (others → `no_routes`).
 
 > **A held position is never hidden by a supply gate or a venue switch.** The Base and bStocks supply gates, and the bnb venue switch, can refuse to *open* a position, never to show or close one — so a held B20 or 56 token stays visible on `/portfolio` and sellable even if its listing stops quoting.
 
@@ -255,7 +258,7 @@ Robinhood-Chain trades appear here too — `chain: "robinhood"`, `protocol: "rob
 
 Base trades behave identically — `chain: "base"`, `protocol: "coinbase"`, bare `token_ticker`, amounts in Base-native USDC — and carry the same submit-or-it-never-exists rule, for the same reason (no external-row reconciler on a single-cell venue).
 
-BNB Smart Chain trades likewise: `chain: "bnb"`, `protocol` **one of `ondo` / `xstocks` / `bstocks`** (`token_ticker` carries the issuer's suffix: `on`, `x` or `B`), amounts in 18-decimal Binance-Peg USDC, same submit-or-it-never-exists rule. Because 56 carries three protocols, a row's cell is `(chain, protocol)`: grouping 56 rows by `chain` alone merges three different positions.
+BNB Smart Chain trades likewise: `chain: "bnb"`, `protocol` **one of `ondo` / `xstocks` / `bstocks`** (`token_ticker` carries the issuer's suffix: `on`, `x` or `B`), amounts in 18-decimal Binance-Peg USDC (18-decimal USDT for a trade that ran on USDT), same submit-or-it-never-exists rule. Because 56 carries three protocols, a row's cell is `(chain, protocol)`: grouping 56 rows by `chain` alone merges three different positions.
 
 Backpack rows are the exception to "bare `token_ticker` means a single-cell venue": `chain: "sol"`, `protocol: "backpack"`, bare `token_ticker`. They are ordinary Solana cells, so they reconcile like `ondo`/`xstocks` on `sol`, `external` rows included, on `/trades` and `/portfolio` alike.
 
@@ -300,7 +303,7 @@ Three things that will otherwise surprise you:
     "tx_hash": "5Uf...",
     "token_out_address": "So1...",       // mirrors receiving.token.address
     "amount": "1500000000",              // raw base units, mirrors receiving.amount
-    "amount_usd": "250.420000",          // string, like every money field; USDG on "robinhood", Base-native USDC on "base"
+    "amount_usd": "250.420000",          // string, like every money field; USDG on "robinhood", Base-native USDC on "base", USDT on a "bnb" trade that ran on USDT
     "shares": "1.500000000",
     "sending":   { "tx_hash": "5Uf...", "tx_link": "https://solscan.io/tx/5Uf...",
                    "chain": "sol", "timestamp": 1785340800,
@@ -397,7 +400,8 @@ stays queryable.
   address to get *buys* of that token; pass a base currency's address to get *sells* on that chain.
   **A base currency's address selects one chain, not "all sells"** — each chain has its own USDC
   contract (Solana `EPjF…Dt1v`, Ethereum `0xA0b8…eB48`, Base `0x8335…2913`, BNB Smart Chain
-  `0x8AC7…d580d`) and Robinhood Chain uses USDG, so filtering on mainnet USDC returns Ethereum sells
+  `0x8AC7…d580d`), Robinhood Chain uses USDG, and BNB Smart Chain sells paid in USDT settle in
+  USDT (`0x55d3…7955`; the peg address returns the sells paid in Binance-Peg USDC), so filtering on mainnet USDC returns Ethereum sells
   only. An address we don't carry returns
   an empty page, not an error.
 - **A cursor belongs to the filters that produced it.** Keep the filter parameters identical for
@@ -434,7 +438,7 @@ payout id is a `404`, the same as one that doesn't exist.
 
 - `GET /payouts/accrued` → `{ amount_usd, trade_count, payout_chain, payout_address,
   previous_payout_address, payout_address_updated_at, payouts_enabled, minimum_usd, maximum_usd,
-  next_eligible_at }` — what you're owed now, pooled across every chain (USDC and USDG 1:1), where it
+  next_eligible_at }` — what you're owed now, pooled across every chain (USDC, USDG and USDT 1:1), where it
   will be paid, and whether you can trigger a payout now. Only Treasures can set or change the payout
   address; `previous_payout_address` shows the last change so an unexpected one is visible to you.
 - `POST /payouts` (empty body, **`Idempotency-Key` required**) pays out *everything* you're owed to
