@@ -17,6 +17,91 @@ releases that can break an existing caller (a trade-only API key, an SMA wallet)
 
 ---
 
+## 2026-12-23: b2b `1.29.0`
+
+Catches the published b2b skill up with the live API: `callGasLimit` headroom (`1.24.1`), European
+listings (`1.25.0`), USDT on BNB Smart Chain (`1.26.0`), London listings quoted in pence (`1.27.0`),
+and the `bnb_base_asset` choice between USDC and USDT (`1.28.0`, completed in `1.29.0`). `1.24.1` to
+`1.28.0` never shipped on their own. Additive on the request: a `1.24.0` caller that sends none of the
+new fields keeps trading BNB Smart Chain in Binance-Peg USDC, as before. Two **⚠ Action** items:
+
+- **Strict response parsers:** `exchange` gains eleven European values, `/portfolio` always carries a
+  new `usdt` block, and a bnb quote leg can carry `base_asset: "usdt"`. Parse these as open values.
+- **Before the default moves to USDT** (partners get at least 14 days' notice): if you want BNB Smart
+  Chain to stay on USDC afterwards, send `bnb_base_asset: "usdc"` (below).
+
+### treasures-b2b-api `1.24.1`: leave headroom on `callGasLimit`
+
+- **On a UserOperation leg, `swap_reverted` can also mean `callGasLimit` was too low.** The quote
+  carries no gas figure; the gas a swap needs moves from block to block, and an op that runs out of
+  gas is refused exactly like a price move, with nothing spent.
+- **Set `callGasLimit` to about 1.5x your SDK's or paymaster's estimate.** If a fresh quote reverts
+  again, raise it and re-sign. Guidance only: no field or behaviour changes.
+
+### treasures-b2b-api `1.25.0`: European listings
+
+- **⚠ Action if you model `exchange` as a closed enum.** `exchange` on `GET /stocks` and
+  `GET /stocks/{ticker}` adds `LSE`, `XETRA`, `PAR`, `AMS`, `BRU`, `LIS`, `DUB`, `MIL`, `BME`, `HEL`
+  and `VIE` (the `StockExchange` enum). Treat an unknown value as a new venue, not an error.
+- **`data_delay` is per venue:** `realtime` for the US venues, `LSE` and `HEL`; `delayed_15m` for the
+  others.
+- **A European row quoted in euros carries a `tradfi` block in USD**, with `currency: "EUR"` and the
+  euro price in `price_native`, the same fields a Hong Kong row already uses.
+- US and Hong Kong responses are unchanged.
+
+### treasures-b2b-api `1.26.0`: USDT on BNB Smart Chain
+
+- **BNB Smart Chain can settle in USDT** (`0x55d398326f99059fF775485246999027B3197955`, 18 decimals)
+  as well as Binance-Peg USDC. On a bnb leg that runs on USDT, `base_asset` is `"usdt"` and
+  `amount_base` is in USDT.
+- **USDT needs its own one-time approval on 56.** The peg-USDC allowance does not carry over. Read
+  the spender from the quote's `approve`: most legs use the same settlement contract as before, and
+  some buys approve a different router for the exact amount.
+- **Trades, settlements and payouts:** a bnb trade that ran on USDT reports `amount_usd` in USDT,
+  and `GET /settlements` pools USDC, USDG and USDT 1:1.
+
+### treasures-b2b-api `1.27.0`: London listings quoted in pence
+
+- **A London (`LSE`) row quoted in pence now carries a `tradfi` block**, where it was `null`:
+  converted to USD, with `currency: "GBP"` and `price_native` in pounds, never pence. Its
+  `analyst.target_price_usd` is always `null`.
+- **Quotes on such a row are checked against that price**, so they can carry `off_reference` in place
+  of `no_reference`, or be refused as `price_implausible`.
+
+### treasures-b2b-api `1.28.0`: `bnb_base_asset: "usdc"`
+
+- **`bnb_base_asset: "usdc"`** on `/quote/buy`, `/quote/sell`, `/quote/preview` and
+  `POST /bridge/quote` keeps a request's bnb side in Binance-Peg USDC.
+
+### treasures-b2b-api `1.29.0`: choose USDC or USDT on BNB Smart Chain
+
+- **`bnb_base_asset` takes `"usdc"` or `"usdt"`** on `/quote/buy`, `/quote/sell`, `/quote/preview`,
+  `POST /bridge/quote` and the `/signals-orders` bodies. It sets the stable the bnb side spends or
+  receives. Send the same value on every call that belongs to one trade.
+- **Omitted or `null` means the default, which is USDC today.** A caller that never sends the field
+  keeps trading in Binance-Peg USDC.
+- **The default will move to USDT**, announced to partners at least 14 days ahead. After that, send
+  `"usdc"` to keep USDC. Send `"usdt"` now to opt in early.
+- **Bridging into or out of bnb** moves the stable `bnb_base_asset` names: with `"usdt"`, a bridge
+  quote delivers USDT on 56.
+- **`/portfolio` always carries `usdt.bnb`**, your USDT cash on 56, next to `usdc.bnb`. They are
+  separate balances: never pool them.
+
+### Other additions in `1.29.0`
+
+- **Typed-data legs with `approval_spender`.** An `evm_eip712_typed_data` leg may carry an
+  `approval_spender`: approve it for the leg's input token once, then sign the typed data as usual.
+  Such an order lives about 192 seconds. If a submit returns an indeterminate state, poll
+  `/quote/{quote_id}/status` and never re-quote and submit again: the first order may still fill.
+- **Submit checks on the bnb self-broadcast lane.** A refusal there stops the whole submit and
+  nothing is sent: `400 incomplete_submit` (re-sign), `502 order_unexpected` (re-quote),
+  `409 leg_already_submitted`, or `503 preflight_unavailable` (retry the same submit after
+  `Retry-After`).
+- **`too_many_open_orders`** (bnb only): the venue refused the order because the wallet already holds
+  its limit of open orders. Nothing was traded; re-quote.
+
+---
+
 ## 2026-12-04: b2b `1.24.0`
 
 Five cost fields on cross-chain quotes and bridge quotes can now be `null`. No field is removed or
