@@ -2738,10 +2738,10 @@ components:
           `estimated_gas_usd: "0"`.
 
         Only meaningful with `priority: "speed"`; sending `"user_operation"` without it is
-        `400 invalid_request`, with one exception: on an enabled bnb ondo cell, a buy or sell
+        `400 invalid_request`, with one exception: on a request that resolves to USDT, a buy or sell
         pinned to chain `bnb` and protocol `ondo` (each a value or a one-member array; a sell with
         no `payout_chain`, a buy with no `origin_chain` and not `quote_only`) may use
-        `"user_operation"` without `"speed"`. When that cell cannot give a usable quote, the leg
+        `"user_operation"` without `"speed"`. When that route cannot give a usable quote, the leg
         comes back as the gasless signed order (`evm_eip712_typed_data`) instead, so branch on the
         payload `type`.
 
@@ -2750,7 +2750,7 @@ components:
         unpinned).
 
         On `bnb` it is served only for an enabled cell: a `bnb` + `bstocks` leg (buy or sell,
-        under `"speed"`) and the bnb ondo sell above. Such a `bnb` op always carries two calls, an
+        under `"speed"`) and the bnb ondo buy or sell above. Such a `bnb` op always carries two calls, an
         `approve` of exactly the amount the swap spends, then the `swap`. A `bnb` cell not enabled
         for it gets no op: it is dropped the same way (`disabled`, with `chain: "bnb"`) and returns
         no leg. A `bnb` + `bstocks` leg comes back as a `SignableEvmTx` only under `"transaction"`.
@@ -3849,7 +3849,7 @@ components:
         display_ticker:
           type: string
           description: >-
-            The ticker as it should be rendered; `0700.HK` for the row keyed `700`. **Absent for a
+            The ticker as it should be rendered; `0700.HK` for a Hong Kong row. **Absent for a
             US row**, whose bare `ticker` is already the display form. Render `display_ticker ??
             ticker`. Identity stays on `ticker`: every path segment and every other endpoint uses
             that, never this.
@@ -4018,8 +4018,8 @@ components:
         Exactly one payload per leg; sign it with `eth_signTypedData_v4` and return the signature
         to `/trade/submit`. A resolver settles the signed order on-chain, so the caller broadcasts
         nothing and pays no native gas for the trade. The one on-chain step is the wallet's own
-        one-time ERC-20 allowance of the spent token to that chain's settlement contract, sent with
-        that chain's native gas.
+        one-time ERC-20 allowance of the spent token to that chain's settlement contract (or to
+        `approval_spender` when the payload carries one), sent with that chain's native gas.
 
         Two exceptions carry `SignableEvmTx` instead (a complete transaction, and not gasless):
 
@@ -4027,13 +4027,13 @@ components:
         - a `bnb` + `bstocks` leg at **every** priority (bStocks has no gasless route; you pay BNB
           gas and Treasures broadcasts).
 
-        On an enabled bnb ondo cell, a `bnb` + `ondo` leg, buy or sell, is a third exception: a
+        On a request that resolves to USDT, a `bnb` + `ondo` leg, buy or sell, is a third exception: a
         swap you pay BNB gas for (a `SignableEvmTx` pair), or one `SignableEvmCalls` op under
-        `execution: "user_operation"`. When that cell cannot give a usable quote, the leg keeps this
+        `execution: "user_operation"`. When that route cannot give a usable quote, the leg keeps this
         gasless shape.
 
         eth, arbitrum and the other bnb cells always carry this shape: eth is never quoted under
-        `priority: "speed"` at all, and arbitrum (Reality), bnb + `ondo` without an enabled cell and
+        `priority: "speed"` at all, and arbitrum (Reality), bnb + `ondo` on a USDC request and
         bnb + `xstocks` have no speed-route alternative to carry instead.
 
         **On a gasless `bnb` leg the signing deadline is much shorter: about 17 seconds**, against
@@ -4074,7 +4074,7 @@ components:
 
         - **(1)** The speed-route payload, returned on a `priority: "speed"` leg (robinhood / base),
           on every `bnb` + `bstocks` leg whatever the `priority` (`evm_legacy_tx`, BNB gas), and on
-          a `bnb` + `ondo` leg of an enabled bnb ondo cell (see `Execution`): `role` is
+          a `bnb` + `ondo` leg on a request that resolves to USDT (see `Execution`): `role` is
           `"approve"` then `"swap"`.
         - **(2)** A `priority:"speed"` **cross-chain** leg's EVM origin under
           `execution:"transaction"` (`origin_chain` present on the leg): `role` is `"approve"` then
@@ -4969,7 +4969,7 @@ components:
           description: |
             - `no_reference`: no reference market price could be obtained for the asset, so nothing
               independent checked this quote's price. Permanent for an asset our market-data
-              provider does not cover (the HK listings, the Ondo basket); transient during a
+              provider does not cover (the Ondo basket); transient during a
               provider outage.
             - `off_reference`: a reference exists and the quote sits beyond its cap, in the
               direction that costs you. Beyond an implausibility bound the quote is refused
@@ -6096,13 +6096,14 @@ components:
         partial:
           type: boolean
           description: |
-            `true` when a balance read failed on this pass, so `positions` omits cells the wallet
-            may hold and any sum over `usd_value` undercounts. Covers **every** position source: an
+            `true` when a balance read failed on this pass, so `positions` may omit cells the wallet
+            holds and any sum over `usd_value` undercounts. Covers **every** position source: an
             unreadable sol/eth cell, and an unreadable cell on any EOA-read venue chain (Robinhood
             Chain 4663, Base 8453, Arbitrum One 42161, BNB Smart Chain 56).
 
-            Cash is not covered; `usdc`/`usdg`/`usdt` fault-isolate to `"0"` independently, since a failed
-            read there is indistinguishable from a real zero.
+            Also `true` when the BNB Smart Chain cash read failed: `usdc.bnb` or `usdt.bnb` is then `"0"`
+            without being a real zero. Other cash (`usdc.sol`/`eth`/`base`/`arbitrum`, `usdg`) is not
+            covered: it reads `"0"` on a failed read with nothing to mark it.
 
             Retry for a complete answer; the response is otherwise a normal 200. May be `true`
             alongside `is_cached: true`; the cells were unreadable when the snapshot was taken.
