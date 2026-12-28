@@ -17,6 +17,42 @@ releases that can break an existing caller (a trade-only API key, an SMA wallet)
 
 ---
 
+## 2026-12-28: b2b `1.31.0`
+
+Describes the legs a BNB Smart Chain request returns when it resolves to USDT, and a wider `partial`
+flag on `/portfolio` (`1.30.0`, which never shipped on its own). No field is added, removed or
+renamed. A caller that does not send `bnb_base_asset: "usdt"` keeps trading BNB Smart Chain in
+Binance-Peg USDC, with the same legs as before. One **⚠ Action** item:
+
+- **If you send `bnb_base_asset: "usdt"`:** branch on each payload's `type`, not on `protocol`
+  (below).
+
+### treasures-b2b-api `1.30.0`: `partial` also covers BNB Smart Chain cash
+
+- **`GET /portfolio` `partial` is also `true` when the BNB Smart Chain cash read failed.** `usdc.bnb`
+  or `usdt.bnb` is then `"0"` without being a real zero. Cash on the other chains is not covered.
+  Retry as you already do on `partial`.
+- **Hong Kong xStocks are listed under their HKEX symbol** (`0700.HK`). The response shape is
+  unchanged.
+
+### treasures-b2b-api `1.31.0`: the legs of a USDT request on BNB Smart Chain
+
+- **⚠ Action if you send `bnb_base_asset: "usdt"`.** Two leg shapes differ from a USDC request:
+  - **`ondo`, buy or sell:** normally two `evm_legacy_tx` payloads (`approve`, then `swap`) that you
+    sign and Treasures broadcasts, with `gasless: false`, gas in BNB and about 40 seconds to sign. It
+    is the shape a `bstocks` leg already has. Under `execution: "user_operation"` it is one
+    `evm_calls` payload. When that route has no usable price, the leg comes back as the gasless
+    `evm_eip712_typed_data` order instead.
+  - **`xstocks`:** still one gasless `evm_eip712_typed_data` order, but the payload carries
+    `approval_spender`. The wallet's one-time allowance of the spent token goes to that contract.
+- **A transaction leg's `approve` grants exactly the amount the swap spends**, so it is on every
+  such leg. Sign and return both payloads, in order.
+- **`temporarily_unavailable` is now in the error reference** as a `no_routes` reason; the spec
+  already listed it. Nothing about your order caused it: re-quote the same order after a short wait.
+- A USDC request is unchanged.
+
+---
+
 ## 2026-12-23: b2b `1.29.0`
 
 Catches the published b2b skill up with the live API: `callGasLimit` headroom (`1.24.1`), European
