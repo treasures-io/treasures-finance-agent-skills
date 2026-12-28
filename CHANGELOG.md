@@ -44,7 +44,8 @@ Binance-Peg USDC, with the same legs as before. One **⚠ Action** item:
     `evm_calls` payload. When that route has no usable price, the leg comes back as the gasless
     `evm_eip712_typed_data` order instead.
   - **`xstocks`:** still one gasless `evm_eip712_typed_data` order, but the payload carries
-    `approval_spender`. The wallet's one-time allowance of the spent token goes to that contract.
+    `approval_spender`. The wallet's one-time allowance of the spent token goes to that contract, and
+    the order lives about 192 seconds.
 - **A transaction leg's `approve` grants exactly the amount the swap spends**, so it is on every
   such leg. Sign and return both payloads, in order.
 - **`temporarily_unavailable` is now in the error reference** as a `no_routes` reason; the spec
